@@ -7,7 +7,7 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
-from nn.common import ConvBnSiLu
+from nn.common import ConvModule
 
 
 class YOLOv8Head(nn.Module):
@@ -15,7 +15,6 @@ class YOLOv8Head(nn.Module):
     def __init__(self,
                  num_classes: int,
                  reg_max: int = 16,
-                 ratio: float = 1.0,
                  widen_factor=1.0,
                  base_channels: int = 64) -> None:
         super().__init__()
@@ -24,20 +23,20 @@ class YOLOv8Head(nn.Module):
         self.reg_max = reg_max
         self.in_channels = [base_channels * 4, 
                             base_channels * 8, 
-                            int(base_channels * 8 * ratio)]
+                            base_channels * 16]
         
         reg_channels = max(16, self.in_channels[0] // 4, self.reg_max * 4)
         cls_channels = max(self.in_channels[0], self.num_classes)
 
         self.reg_convs = nn.ModuleList(
-            nn.Sequential(ConvBnSiLu(x, reg_channels, kernel_size=3, stride=1, padding=1),
-                          ConvBnSiLu(reg_channels, reg_channels, kernel_size=3, stride=1, padding=1),
+            nn.Sequential(ConvModule(x, reg_channels, kernel_size=3, stride=1, padding=1),
+                          ConvModule(reg_channels, reg_channels, kernel_size=3, stride=1, padding=1),
                           nn.Conv2d(reg_channels, self.reg_max * 4, kernel_size=1),) for x in self.in_channels
         )
 
         self.cls_convs = nn.ModuleList(
-            nn.Sequential(ConvBnSiLu(x, cls_channels, kernel_size=3, stride=1, padding=1),
-                          ConvBnSiLu(cls_channels, cls_channels, kernel_size=3, stride=1, padding=1),
+            nn.Sequential(ConvModule(x, cls_channels, kernel_size=3, stride=1, padding=1),
+                          ConvModule(cls_channels, cls_channels, kernel_size=3, stride=1, padding=1),
                           nn.Conv2d(cls_channels, self.num_classes, 1),) for x in self.in_channels
         )
 
@@ -70,22 +69,69 @@ class YOLOv8Head(nn.Module):
         return outputs
 
 
+class YOLOv5Head(nn.Module):
+
+    def __init__(self,
+                 num_classes: int,
+                 num_base_priors: int = 3,
+                 widen_factor: float = 1.0,
+                 base_channels: int = 64) -> None:
+        super().__init__()
+        base_channels = int(base_channels * widen_factor)
+        self.num_classes = num_classes
+        self.num_base_priors = num_base_priors
+        self.num_out_attrib = self.num_classes + 5
+        self.in_channels = [base_channels * 4,
+                            base_channels * 8,
+                            base_channels * 16]
+
+        self.convs = nn.ModuleList(
+            nn.Conv2d(in_channels,
+                      self.num_base_priors * self.num_out_attrib,
+                      kernel_size=1)
+            for in_channels in self.in_channels
+        )
+
+        self.init_weights()
+
+    def init_weights(self) -> None:
+        for conv in self.convs:
+            nn.init.normal_(conv.weight, std=0.01)
+            nn.init.constant_(conv.bias, 0)
+
+    def forward(self,
+                x: Union[Tuple[Tensor, Tensor, Tensor], List[Tensor]]) -> List[Tensor]:
+        outputs = []
+
+        for idx, feat in enumerate(x):
+            outputs.append(self.convs[idx](feat))
+
+        return outputs
+
+
 if __name__ == "__main__":
-    deepen_factor = 0.33
-    widen_factor = 0.5
-    ratio = 2.0
-    feat1 = torch.rand(1, 128, 80, 80)
-    feat2 = torch.rand(1, 256, 40, 40)
-    feat3 = torch.rand(1, 512, 20, 20)
+    deepen_factor = 1
+    widen_factor = 1
+    feat1 = torch.rand(1, 256, 80, 80)
+    feat2 = torch.rand(1, 512, 40, 40)
+    feat3 = torch.rand(1, 1024, 20, 20)
 
     feats = (feat1, feat2, feat3)
 
     head = YOLOv8Head(num_classes=80,
                       reg_max=16,
-                      ratio=ratio,
                       widen_factor=widen_factor,
                       base_channels=64)
     
+    outputs = head(feats)
+    for y in outputs:
+        print(y.shape)
+
+    head = YOLOv5Head(num_classes=80,
+                      num_base_priors=3,
+                      widen_factor=widen_factor,
+                      base_channels=64)
+
     outputs = head(feats)
     for y in outputs:
         print(y.shape)

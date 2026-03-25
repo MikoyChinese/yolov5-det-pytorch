@@ -21,7 +21,7 @@ class SiLu(nn.Module):
         return x * torch.sigmoid(x)
     
 
-class ConvBnSiLu(nn.Module):
+class ConvModule(nn.Module):
 
     def __init__(self,
                  in_channels: int,
@@ -57,13 +57,15 @@ class DarknetBottleneck(nn.Module):
                  shortcut: bool = True) -> None:
         super().__init__()
         hidden_channels = int(out_channels * expansion)
-        self.conv1 = ConvBnSiLu(in_channels, 
+        self.conv1 = ConvModule(in_channels, 
                                 hidden_channels, 
                                 kernel_size[0],
+                                stride=stride,
                                 padding=kernel_size[0] // 2)
-        self.conv2 = ConvBnSiLu(hidden_channels,
+        self.conv2 = ConvModule(hidden_channels,
                                 out_channels,
                                 kernel_size[1],
+                                stride=stride,
                                 padding=kernel_size[1] // 2)
         self.shortcut = shortcut
         if self.shortcut:
@@ -86,11 +88,11 @@ class CSPLayerTwoConv(nn.Module):
                  expansion: float = 0.5) -> None:
         super().__init__()
         self.hidden_channels = int(out_channels * expansion)
-        self.conv1 = ConvBnSiLu(in_channels,
+        self.conv1 = ConvModule(in_channels,
                                 self.hidden_channels * 2,
                                 kernel_size=1,
                                 padding=0)
-        self.conv2 = ConvBnSiLu(self.hidden_channels * (2 + num_blocks),
+        self.conv2 = ConvModule(self.hidden_channels * (2 + num_blocks),
                                 out_channels,
                                 kernel_size=1,
                                 padding=0)
@@ -111,6 +113,43 @@ class CSPLayerTwoConv(nn.Module):
         return self.conv2(torch.cat(y, dim=1))
 
 
+class CSPLayer(nn.Module):
+
+    def __init__(self,
+                 in_channels: int,
+                 out_channels: int,
+                 num_blocks: int = 1,
+                 shortcut: bool = True,
+                 expansion: float = 0.5) -> None:
+        super().__init__()
+        hidden_channels = int(out_channels * expansion)
+        self.conv1 = ConvModule(in_channels,
+                                hidden_channels,
+                                kernel_size=1,
+                                padding=0)
+        self.conv2 = ConvModule(in_channels,
+                                hidden_channels,
+                                kernel_size=1,
+                                padding=0)
+        self.conv3 = ConvModule(hidden_channels * 2,
+                                out_channels,
+                                kernel_size=1,
+                                padding=0)
+        self.blocks = nn.Sequential(*[
+            DarknetBottleneck(hidden_channels,
+                              hidden_channels,
+                              kernel_size=(1, 3),
+                              expansion=1.0,
+                              shortcut=shortcut)
+            for _ in range(num_blocks)
+        ])
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        y1 = self.blocks(self.conv1(x))
+        y2 = self.conv2(x)
+        return self.conv3(torch.cat([y1, y2], dim=1))
+
+
 class SPP(nn.Module):
     """Spatial Pyramid Pooling layer https://arxiv.org/abs/1406.4729
     """
@@ -120,8 +159,8 @@ class SPP(nn.Module):
                  k: Union[Tuple[int, int, int], List[int]] = (5, 9, 13)) -> None:
         super().__init__()
         hidden_channels = in_channels // 2
-        self.conv1 = ConvBnSiLu(in_channels, hidden_channels, kernel_size=1, stride=1, padding=0)
-        self.conv2 = ConvBnSiLu(hidden_channels * (len(k) + 1), out_channels, kernel_size=1, stride=1, padding=0)
+        self.conv1 = ConvModule(in_channels, hidden_channels, kernel_size=1, stride=1, padding=0)
+        self.conv2 = ConvModule(hidden_channels * (len(k) + 1), out_channels, kernel_size=1, stride=1, padding=0)
         self.blocks = nn.ModuleList([nn.MaxPool2d(kernel_size=x, stride=1, padding=x // 2) for x in k])
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -139,8 +178,8 @@ class SPPF(nn.Module):
                  k: int = 5) -> None:
         super().__init__()
         hidden_channels = in_channels // 2
-        self.conv1 = ConvBnSiLu(in_channels, hidden_channels, kernel_size=1, stride=1, padding=0)
-        self.conv2 = ConvBnSiLu(hidden_channels * 4, out_channels, kernel_size=1, stride=1, padding=0)
+        self.conv1 = ConvModule(in_channels, hidden_channels, kernel_size=1, stride=1, padding=0)
+        self.conv2 = ConvModule(hidden_channels * 4, out_channels, kernel_size=1, stride=1, padding=0)
         self.maxpool = nn.MaxPool2d(kernel_size=k, stride=1, padding=k // 2)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
